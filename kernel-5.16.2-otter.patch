@@ -1,0 +1,298 @@
+diff --git a/arch/arm/boot/dts/omap4-kc1.dts b/arch/arm/boot/dts/omap4-kc1.dts
+index e59d17b25..c6fe80baa 100644
+--- a/arch/arm/boot/dts/omap4-kc1.dts
++++ b/arch/arm/boot/dts/omap4-kc1.dts
+@@ -5,11 +5,22 @@
+ /dts-v1/;
+ 
+ #include "omap443x.dtsi"
++#include "omap4-kc1-wlan.dtsi"
++#include "omap4-kc1-bl.dtsi"
++#include "omap4-kc1-dss.dtsi"
+ 
+ / {
+ 	model = "Amazon Kindle Fire (first generation)";
+ 	compatible = "amazon,omap4-kc1", "ti,omap4430", "ti,omap4";
+ 
++	aliases {
++		mmc0 = &mmc2;
++		mmc1 = &mmc1;
++		mmc2 = &mmc3;
++		mmc3 = &mmc4;
++		mmc4 = &mmc5;
++	};
++
+ 	memory@80000000 {
+ 		device_type = "memory";
+ 		reg = <0x80000000 0x20000000>; /* 512 MB */
+@@ -22,6 +33,7 @@ led-1 {
+ 			label = "green";
+ 			pwms = <&twl_pwm 0 7812500>;
+ 			max-brightness = <127>;
++			linux,default-trigger = "heartbeat";
+ 		};
+ 
+ 		led-2 {
+@@ -30,6 +42,11 @@ led-2 {
+ 			max-brightness = <127>;
+ 		};
+ 	};
++
++	bat: battery {
++		compatible = "simple-battery";
++		/* Documentation/devicetree/bindings/power/supply/battery.yaml */
++	};
+ };
+ 
+ &omap4_pmx_core {
+@@ -108,14 +125,21 @@ &i2c1 {
+ 
+ 	clock-frequency = <400000>;
+ 
++	ti,bq27541@55 {
++		compatible = "ti,bq27541";
++		reg = <0x55>;
++		monitored-battery = <&bat>;
++		/* Documentation/devicetree/bindings/power/supply/bq27xxx.yaml */
++	};
++
+ 	twl: twl@48 {
+ 		reg = <0x48>;
+ 		/* IRQ# = 7 */
+ 		interrupts = <GIC_SPI 7 IRQ_TYPE_LEVEL_HIGH>; /* IRQ_SYS_1N cascaded to gic */
+ 
+ 		twl_power: power {
+-			compatible = "ti,twl6030-power";
+-			ti,system-power-controller;
++			compatible = "ti,twl6030-pwrbutton";
++			interrupts = <0>;
+ 		};
+ 	};
+ };
+@@ -125,6 +149,20 @@ &i2c2 {
+ 	pinctrl-0 = <&i2c2_pins>;
+ 
+ 	clock-frequency = <400000>;
++
++	touchscreen@41 {
++		compatible = "ilitek,ili210x";
++		reg = <0x41>;
++		interrupt-parent = <&gpio2>;
++		interrupts = <3 IRQ_TYPE_EDGE_FALLING /* gpio_35 TOUCH_IRQ_1 */
++			4 IRQ_TYPE_EDGE_FALLING /* gpio_36 TOUCH_IRQ_2 */
++			>;
++		reset-gpios = <&gpio1 18 GPIO_ACTIVE_LOW
++				&gpio3 8 GPIO_ACTIVE_LOW
++				>;
++		touchscreen-size-x = <3968>;
++		touchscreen-size-y = <2304>;
++	};
+ };
+ 
+ &i2c3 {
+@@ -139,6 +177,28 @@ &i2c4 {
+ 	pinctrl-0 = <&i2c4_pins>;
+ 
+ 	clock-frequency = <400000>;
++
++	accelerometer@18 {
++		compatible = "bosch,bma250";
++		reg = <0x18>;
++		vdd-supply = <&vaux2>;
++		vddio-supply = <&vaux2>;
++	};
++
++	tmp@48 {
++		compatible = "ti,tmp105";
++		reg = <0x48>;
++		status = "okay";
++	};
++
++	charger@6 {
++		compatible = "summit,smb347";
++		reg = <0x06>;
++		summit,usb-current-limit-microamp = <500000>;
++		summit,enable-usb-charging;
++		monitored-battery = <&bat>;
++		/* Documentation/devicetree/bindings/power/supply/summit,smb347-charger.yaml */
++	};
+ };
+ 
+ &mmc1 {
+@@ -177,3 +237,9 @@ &usb_otg_hs {
+ &twl_usb_comparator {
+ 	usb-supply = <&vusb>;
+ };
++
++&vaux3 {
++	regulator-min-microvolt = <3000000>;
++	regulator-max-microvolt = <3000000>;
++	regulator-always-on;
++};
+diff --git a/arch/arm/boot/dts/twl6030.dtsi b/arch/arm/boot/dts/twl6030.dtsi
+index 9d588cfaa..4eee3133c 100644
+--- a/arch/arm/boot/dts/twl6030.dtsi
++++ b/arch/arm/boot/dts/twl6030.dtsi
+@@ -97,6 +97,11 @@ twl_pwmled: pwmled {
+ 		#pwm-cells = <2>;
+ 	};
+ 
++	clk32kg: regulator-clk32kg {
++		compatible = "ti,twl6030-clk32kg";
++		regulator-always-on;
++	};
++
+ 	gpadc {
+ 		compatible = "ti,twl6030-gpadc";
+ 		interrupts = <3>;
+diff --git a/drivers/input/misc/twl4030-pwrbutton.c b/drivers/input/misc/twl4030-pwrbutton.c
+index b307cca17..5c40d1c9b 100644
+--- a/drivers/input/misc/twl4030-pwrbutton.c
++++ b/drivers/input/misc/twl4030-pwrbutton.c
+@@ -31,7 +31,8 @@
+ 
+ #define PWR_PWRON_IRQ (1 << 0)
+ 
+-#define STS_HW_CONDITIONS 0xf
++#define TWL4030_STS_HW_CONDITIONS 0x0f
++#define TWL6030_STS_HW_CONDITIONS 0x21
+ 
+ static irqreturn_t powerbutton_irq(int irq, void *_pwr)
+ {
+@@ -39,7 +40,13 @@ static irqreturn_t powerbutton_irq(int irq, void *_pwr)
+ 	int err;
+ 	u8 value;
+ 
+-	err = twl_i2c_read_u8(TWL_MODULE_PM_MASTER, &value, STS_HW_CONDITIONS);
++	if (twl_class_is_4030())
++		err = twl_i2c_read_u8(TWL_MODULE_PM_MASTER, &value,
++				TWL4030_STS_HW_CONDITIONS);
++	else
++		err = twl_i2c_read_u8(TWL6030_MODULE_ID0, &value,
++				TWL6030_STS_HW_CONDITIONS);
++
+ 	if (!err)  {
+ 		pm_wakeup_event(pwr->dev.parent, 0);
+ 		input_report_key(pwr, KEY_POWER, value & PWR_PWRON_IRQ);
+@@ -69,6 +76,13 @@ static int twl4030_pwrbutton_probe(struct platform_device *pdev)
+ 	pwr->phys = "twl4030_pwrbutton/input0";
+ 	pwr->dev.parent = &pdev->dev;
+ 
++	if (twl_class_is_6030()) {
++		twl6030_interrupt_unmask(TWL6030_PWR_INT_MASK,
++			REG_INT_MSK_LINE_A);
++		twl6030_interrupt_unmask(TWL6030_PWR_INT_MASK,
++			REG_INT_MSK_STS_A);
++	}
++
+ 	err = devm_request_threaded_irq(&pdev->dev, irq, NULL, powerbutton_irq,
+ 			IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING |
+ 			IRQF_ONESHOT,
+@@ -89,9 +103,22 @@ static int twl4030_pwrbutton_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++static int twl4030_pwrbutton_remove(struct platform_device *pdev)
++{
++	if (twl_class_is_6030()) {
++		twl6030_interrupt_mask(TWL6030_PWR_INT_MASK,
++			REG_INT_MSK_LINE_A);
++		twl6030_interrupt_mask(TWL6030_PWR_INT_MASK,
++			REG_INT_MSK_STS_A);
++	}
++
++	return 0;
++}
++
+ #ifdef CONFIG_OF
+ static const struct of_device_id twl4030_pwrbutton_dt_match_table[] = {
+        { .compatible = "ti,twl4030-pwrbutton" },
++       { .compatible = "ti,twl6030-pwrbutton" },
+        {},
+ };
+ MODULE_DEVICE_TABLE(of, twl4030_pwrbutton_dt_match_table);
+@@ -99,6 +126,7 @@ MODULE_DEVICE_TABLE(of, twl4030_pwrbutton_dt_match_table);
+ 
+ static struct platform_driver twl4030_pwrbutton_driver = {
+ 	.probe		= twl4030_pwrbutton_probe,
++	.remove		= twl4030_pwrbutton_remove,
+ 	.driver		= {
+ 		.name	= "twl4030_pwrbutton",
+ 		.of_match_table = of_match_ptr(twl4030_pwrbutton_dt_match_table),
+diff --git a/drivers/input/touchscreen/ili210x.c b/drivers/input/touchscreen/ili210x.c
+index 2bd407d86..09c8fd5ce 100644
+--- a/drivers/input/touchscreen/ili210x.c
++++ b/drivers/input/touchscreen/ili210x.c
+@@ -112,8 +112,8 @@ static bool ili210x_touchdata_to_coords(const u8 *touchdata,
+ 	if (!(touchdata[0] & BIT(finger)))
+ 		return false;
+ 
+-	*x = get_unaligned_be16(touchdata + 1 + (finger * 4) + 0);
+-	*y = get_unaligned_be16(touchdata + 1 + (finger * 4) + 2);
++	*x = get_unaligned_le16(touchdata + 1 + (finger * 4) + 0);
++	*y = get_unaligned_le16(touchdata + 1 + (finger * 4) + 2);
+ 
+ 	return true;
+ }
+diff --git a/drivers/regulator/twl6030-regulator.c b/drivers/regulator/twl6030-regulator.c
+index 430265c40..8ee55a0e3 100644
+--- a/drivers/regulator/twl6030-regulator.c
++++ b/drivers/regulator/twl6030-regulator.c
+@@ -299,6 +299,13 @@ static const struct regulator_ops twl6030fixed_ops = {
+ 	.get_status	= twl6030reg_get_status,
+ };
+ 
++static struct regulator_ops twl6030_fixed_resource = {
++	.enable	= twl6030reg_enable,
++	.disable	= twl6030reg_disable,
++	.is_enabled	= twl6030reg_is_enabled,
++	.get_status	= twl6030reg_get_status,
++};
++
+ /*
+  * SMPS status and control
+  */
+@@ -572,6 +579,19 @@ static const struct twlreg_info TWLSMPS_INFO_##label = { \
+ 		}, \
+ 	}
+ 
++#define TWL6030_FIXED_RESOURCE(label, offset, turnon_delay) \
++static struct twlreg_info TWLRES_INFO_##label = { \
++	.base = offset, \
++	.desc = { \
++		.name = #label, \
++		.id = TWL6030_REG_##label, \
++		.ops = &twl6030_fixed_resource, \
++		.type = REGULATOR_VOLTAGE, \
++		.owner = THIS_MODULE, \
++		.enable_time = turnon_delay, \
++		}, \
++	}
++
+ /* VUSBCP is managed *only* by the USB subchip */
+ /* 6030 REG with base as PMC Slave Misc : 0x0030 */
+ /* Turnon-delay and remap configuration values for 6030 are not
+@@ -601,6 +621,7 @@ TWL6030_FIXED_LDO(VDAC, 0x64, 1800, 0);
+ TWL6030_FIXED_LDO(VUSB, 0x70, 3300, 0);
+ TWL6030_FIXED_LDO(V1V8, 0x16, 1800, 0);
+ TWL6030_FIXED_LDO(V2V1, 0x1c, 2100, 0);
++TWL6030_FIXED_RESOURCE(CLK32KG, 0x8C, 0);
+ TWL6032_ADJUSTABLE_SMPS(SMPS3, 0x34);
+ TWL6032_ADJUSTABLE_SMPS(SMPS4, 0x10);
+ TWL6032_ADJUSTABLE_SMPS(VIO, 0x16);
+@@ -632,6 +653,7 @@ static u8 twl_get_smps_mult(void)
+ #define TWL6030_OF_MATCH(comp, label) TWL_OF_MATCH(comp, TWL6030, label)
+ #define TWL6032_OF_MATCH(comp, label) TWL_OF_MATCH(comp, TWL6032, label)
+ #define TWLFIXED_OF_MATCH(comp, label) TWL_OF_MATCH(comp, TWLFIXED, label)
++#define TWLRES_OF_MATCH(comp, label) TWL_OF_MATCH(comp, TWLRES, label)
+ #define TWLSMPS_OF_MATCH(comp, label) TWL_OF_MATCH(comp, TWLSMPS, label)
+ 
+ static const struct of_device_id twl_of_match[] = {
+@@ -659,6 +681,7 @@ static const struct of_device_id twl_of_match[] = {
+ 	TWLFIXED_OF_MATCH("ti,twl6030-vusb", VUSB),
+ 	TWLFIXED_OF_MATCH("ti,twl6030-v1v8", V1V8),
+ 	TWLFIXED_OF_MATCH("ti,twl6030-v2v1", V2V1),
++	TWLRES_OF_MATCH("ti,twl6030-clk32kg", CLK32KG),
+ 	TWLSMPS_OF_MATCH("ti,twl6032-smps3", SMPS3),
+ 	TWLSMPS_OF_MATCH("ti,twl6032-smps4", SMPS4),
+ 	TWLSMPS_OF_MATCH("ti,twl6032-vio", VIO),

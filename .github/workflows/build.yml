@@ -1,0 +1,29 @@
+name: build-rootfs
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['*.sh', 'modules.tar.gz', '.github/workflows/build.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build rootfs
+        env:
+          OTTER_PASSWORD: ${{ secrets.OTTER_PASSWORD }}
+        run: |
+          [ -n "$OTTER_PASSWORD" ] || { echo "Нет секрета OTTER_PASSWORD"; exit 1; }
+          sudo --preserve-env=OTTER_PASSWORD bash ./build-debian.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: otter-debian
+          path: |
+            rootfs-otter.tar.gz
+            boot.img
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
